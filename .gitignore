@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Large raw / cache files (keep processed summaries tracked)
+data/raw/*.tif
+data/raw/*.nc
+data/raw/*.zip
+*.tmp
+.DS_Store
