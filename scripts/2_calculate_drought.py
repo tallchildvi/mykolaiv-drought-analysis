@@ -27,30 +27,20 @@ def load_climate_data() -> pd.DataFrame:
     print(f"Завантажено {len(df):,} рядків | Точок: {df['point_id'].nunique()} | Років: {df['year'].nunique()}")
     return df
 
-
 def _spei_series(values: pd.Series) -> pd.Series:
-    """Рахує SPEI для ряду одного календарного місяця (log-logistic + fallback на емпіричний)."""
+    """SPEI"""
     valid = values.dropna()
-    if len(valid) < 10:
+    n = len(valid)
+    if n < 10:
         return pd.Series(np.nan, index=values.index)
 
-    arr = valid.to_numpy(dtype=float)
-    try:
-        c, loc, scale = stats.fisk.fit(arr)
-        cdf = stats.fisk.cdf(arr, c, loc=loc, scale=scale)
-        if not np.all(np.isfinite(cdf)) or np.std(cdf) < 1e-3:
-            raise ValueError("Нестабільна підгонка fisk")
-        cdf = np.clip(cdf, 0.001, 0.999)
-        spei_vals = stats.norm.ppf(cdf)
-    except Exception:
-        ranks = stats.rankdata(arr, method="average")
-        cdf = ranks / (len(arr) + 1.0)
-        spei_vals = stats.norm.ppf(cdf)
+    ranks = stats.rankdata(valid.to_numpy(dtype=float), method="average")
+    cdf = (ranks - 0.44) / (n + 0.12)
+    spei_vals = stats.norm.ppf(cdf)
 
     out = pd.Series(np.nan, index=values.index)
     out.loc[valid.index] = spei_vals
     return out
-
 
 def compute_monthly_indices(df: pd.DataFrame) -> pd.DataFrame:
     """Додає 3-місячний водний баланс, SPEI-3 та Z-score вологості ґрунту."""
