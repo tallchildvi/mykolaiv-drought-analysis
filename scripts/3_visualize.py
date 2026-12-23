@@ -1,8 +1,13 @@
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import geopandas as gpd
+import shapely
+from scipy.interpolate import griddata
+from matplotlib.colors import TwoSlopeNorm
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
+from matplotlib.colors import BoundaryNorm, ListedColormap
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = BASE_DIR / "data" / "raw"
@@ -106,6 +111,111 @@ def plot_drought_timeline():
     print("Виявлені посушливі роки:", drought_df["year"].astype(int).tolist())
     plt.show()
 
+def interpolate_to_oblast(points_df: pd.DataFrame, value_col: str, land_geom, res: int = 220):
+    """Інтерполює точкові значення на регулярну сітку всередині контуру області."""
+    minx, miny, maxx, maxy = land_geom.bounds
+    gx = np.linspace(minx, maxx, res)
+    gy = np.linspace(miny, maxy, res)
+    xi, yi = np.meshgrid(gx, gy)
+
+    coords = points_df[["lon", "lat"]].to_numpy()
+    vals = points_df[value_col].to_numpy(dtype=float)
+
+    zi = griddata(coords, vals, (xi, yi), method="linear")
+    zi_near = griddata(coords, vals, (xi, yi), method="nearest")
+    zi = np.where(np.isnan(zi), zi_near, zi)
+
+    mask = shapely.contains_xy(land_geom, xi, yi)
+    zi = np.where(mask, zi, np.nan)
+    return xi, yi, zi
+
+
+def plot_top_drought_years(n_years: int = 6):
+    """Будує чітку районну картограму 6 найпосушливіших років у проєкції UTM 36N."""
+    raions = gpd.read_file(RAW_DIR / "mykolaiv_raions.geojson").to_crs(epsg=32636)
+    yearly = pd.read_csv(PROC_DIR / "yearly_drought_summary.csv")
+    py_df = pd.read_csv(PROC_DIR / "point_year_drought.csv")
+
+    top_years = yearly.sort_values("spei_mean").head(n_years).sort_values("year")
+
+    # Дискретна контрастна шкала саме для посухи (без порожньої синьої половини)
+    bounds = [-2.2, -1.5, -1.0, -0.5, 0.0, 1.0]
+    colors = ["#991b1b", "#ef4444", "#fb923c", "#fef08a", "#dcfce7"]
+    cmap = ListedColormap(colors)
+    norm = BoundaryNorm(bounds, cmap.N)
+
+    fig, axes = plt.subplots(2, 3, figsize=(13.5, 9.6), dpi=200)
+    fig.patch.set_facecolor("white")
+
+    for ax, (_, yrow) in zip(axes.flat, top_years.iterrows()):
+        yr = int(yrow["year"])
+        raion_vals = (
+            py_df[py_df["year"] == yr]
+            .groupby("raion", as_index=False)["spei_season"]
+            .mean()
+        )
+        merged = raions.merge(raion_vals, left_on="shapeName", right_on="raion", how="left")
+
+        merged.plot(
+            column="spei_season",
+            ax=ax,
+            cmap=cmap,
+            norm=norm,
+            edgecolor="#334155",
+            linewidth=0.65,
+            missing_kwds={"color": "#e2e8f0"},
+        )
+        raions.dissolve().boundary.plot(ax=ax, edgecolor="#0f172a", linewidth=1.3)
+
+        # Короткі підписи значень для найсухіших/ключових районів
+        for _, rrow in merged.iterrows():
+            if pd.notna(rrow["spei_season"]) and rrow["spei_season"] <= -1.0:
+                pt = rrow.geometry.representative_point()
+                ax.text(
+                    pt.x, pt.y, f"{rrow['spei_season']:.1f}",
+                    fontsize=6.2, ha="center", va="center",
+                    color="white" if rrow["spei_season"] <= -1.5 else "#1e293b",
+                    fontweight="bold",
+                )
+
+        is_major = yrow["drought_area_pct"] >= 30
+        ax.set_title(
+            f"{yr} рік  |  SPEI: {yrow['spei_mean']:.2f}  |  Посуха: {yrow['drought_area_pct']:.0f}% площі",
+            fontsize=10.2,
+            fontweight="bold",
+            color="#991b1b" if is_major else "#334155",
+            pad=6,
+        )
+        ax.set_axis_off()
+
+    # Дискретна легенда знизу
+    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+    sm.set_array([])
+    cbar_ax = fig.add_axes([0.18, 0.05, 0.64, 0.025])
+    cbar = fig.colorbar(sm, cax=cbar_ax, orientation="horizontal", ticks=[-1.85, -1.25, -0.75, -0.25, 0.5])
+    cbar.ax.set_xticklabels([
+        "Сильна посуха\n(SPEI ≤ −1.5)",
+        "Помірна посуха\n(−1.5 … −1.0)",
+        "Дефіцит вологи\n(−1.0 … −0.5)",
+        "Близько до норми\n(−0.5 … 0.0)",
+        "Норма / волого\n(> 0.0)",
+    ], fontsize=8.8)
+    cbar.ax.tick_params(length=0)
+
+    fig.suptitle(
+        "Як посуха розподілялась по районах Миколаївської області у 6 найсухіших роках (2000–2025)",
+        fontsize=13.5,
+        fontweight="bold",
+        color="#0f172a",
+        y=0.97,
+    )
+    plt.subplots_adjust(left=0.03, right=0.97, top=0.91, bottom=0.13, wspace=0.05, hspace=0.14)
+
+    out_path = MAPS_DIR / "top_drought_years_grid.png"
+    plt.savefig(out_path, dpi=200, bbox_inches="tight")
+    print(f"Оновлену картограму збережено у {out_path}")
+    plt.show()
 
 if __name__ == "__main__":
     plot_drought_timeline()
+    plot_top_drought_years(6)
