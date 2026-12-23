@@ -18,11 +18,11 @@ PROC_DIR.mkdir(parents=True, exist_ok=True)
 
 START_DATE = "2000-01-01"
 END_DATE = "2025-12-31"
-BATCH_SIZE = 5
+BATCH_SIZE = 1
 
 
 def download_boundaries():
-    """Завантажує межі Миколаївської області (ADM1) та її районів (ADM2)."""
+    """Завантажує межі Миколаївської області (ADM1) та її районів (ADM2)"""
     oblast_path = RAW_DIR / "mykolaiv_oblast.geojson"
     raions_path = RAW_DIR / "mykolaiv_raions.geojson"
 
@@ -94,7 +94,7 @@ def build_grid(oblast_gdf: gpd.GeoDataFrame, raions_gdf: gpd.GeoDataFrame) -> pd
     return grid_df
 
 def fetch_batch(lats, lons, max_retries=5):
-    """Запитує щоденні дані ERA5-Land з Open-Meteo Archive."""
+    """Запитує дані ERA5-Land з Open-Meteo Archive."""
     url = "https://archive-api.open-meteo.com/v1/archive"
     params = {
         "latitude": ",".join(str(x) for x in lats),
@@ -128,68 +128,72 @@ def fetch_batch(lats, lons, max_retries=5):
 
 
 def fetch_climate_data(grid_df: pd.DataFrame) -> pd.DataFrame:
-    """Завантажує ERA5-Land по всіх точках сітки та агрегує до помісячних значень."""
+    """Завантажує ERA5-Land по точках сітки"""
     out_path = PROC_DIR / "mykolaiv_monthly_climate.csv"
+    ckpt_path = RAW_DIR / "climate_checkpoint.csv"
+
     if out_path.exists():
-        print(f"Дані вже завантажені у {out_path}, пропускаю.")
+        print(f"Фінальний файл уже існує: {out_path}")
         return pd.read_csv(out_path)
 
-    print(f"Завантажую ERA5-Land ({START_DATE} .. {END_DATE}) для {len(grid_df)} точок...")
-    monthly_chunks = []
-    skipped_water = 0
-    total_batches = (len(grid_df) + BATCH_SIZE - 1) // BATCH_SIZE
+    # Відновлюємо прогрес, якщо вже качали раніше
+    done_ids = set()
+    if ckpt_path.exists():
+        prev = pd.read_csv(ckpt_path)
+        done_ids = set(prev["point_id"].unique())
+        print(f"Знайдено чекпоінт: вже завантажено {len(done_ids)}/{len(grid_df)} точок.")
 
-    for b_idx in range(0, len(grid_df), BATCH_SIZE):
-        batch = grid_df.iloc[b_idx : b_idx + BATCH_SIZE]
-        batch_num = b_idx // BATCH_SIZE + 1
-        print(f"  Батч {batch_num}/{total_batches} (точки {batch['point_id'].min()}–{batch['point_id'].max()})...")
+    todo = grid_df[~grid_df["point_id"].isin(done_ids)].reset_index(drop=True)
+    print(f"Залишилось завантажити: {len(todo)} точок...")
 
-        results = fetch_batch(batch["lat"].tolist(), batch["lon"].tolist())
+    for idx, row in todo.iterrows():
+        pid = int(row["point_id"])
+        print(f"  [{len(done_ids) + idx + 1}/{len(grid_df)}] Точка {pid} ({row['raion']}, {row['lat']}, {row['lon']})...")
 
-        for (_, row), item in zip(batch.iterrows(), results):
-            daily = pd.DataFrame(item["daily"])
-            # Відсіюємо морські точки
-            if daily["soil_moisture_7_to_28cm_mean"].isna().all():
-                skipped_water += 1
-                continue
+        item = fetch_batch([row["lat"]], [row["lon"]])[0]
+        daily = pd.DataFrame(item["daily"])
 
-            daily["time"] = pd.to_datetime(daily["time"])
-            daily["year"] = daily["time"].dt.year
-            daily["month"] = daily["time"].dt.month
+        if daily["soil_moisture_7_to_28cm_mean"].isna().all():
+            print(f"    -> морська точка (soil_moisture = null), пропускаю.")
+            continue
 
-            monthly = (
-                daily.groupby(["year", "month"], as_index=False)
-                .agg(
-                    precip_mm=("precipitation_sum", "sum"),
-                    et0_mm=("et0_fao_evapotranspiration", "sum"),
-                    temp_c=("temperature_2m_mean", "mean"),
-                    soil_moisture_top=("soil_moisture_0_to_7cm_mean", "mean"),
-                    soil_moisture_root=("soil_moisture_7_to_28cm_mean", "mean"),
-                )
+        daily["time"] = pd.to_datetime(daily["time"])
+        daily["year"] = daily["time"].dt.year
+        daily["month"] = daily["time"].dt.month
+
+        monthly = (
+            daily.groupby(["year", "month"], as_index=False)
+            .agg(
+                precip_mm=("precipitation_sum", "sum"),
+                et0_mm=("et0_fao_evapotranspiration", "sum"),
+                temp_c=("temperature_2m_mean", "mean"),
+                soil_moisture_top=("soil_moisture_0_to_7cm_mean", "mean"),
+                soil_moisture_root=("soil_moisture_7_to_28cm_mean", "mean"),
             )
-            monthly["water_balance_mm"] = monthly["precip_mm"] - monthly["et0_mm"]
-            monthly["point_id"] = int(row["point_id"])
-            monthly["lat"] = row["lat"]
-            monthly["lon"] = row["lon"]
-            monthly["raion"] = row["raion"]
-            monthly_chunks.append(monthly)
+        )
+        monthly["water_balance_mm"] = monthly["precip_mm"] - monthly["et0_mm"]
+        monthly["point_id"] = pid
+        monthly["lat"] = row["lat"]
+        monthly["lon"] = row["lon"]
+        monthly["raion"] = row["raion"]
 
-        time.sleep(2.0)
+        cols = [
+            "point_id", "lat", "lon", "raion", "year", "month",
+            "precip_mm", "et0_mm", "water_balance_mm", "temp_c",
+            "soil_moisture_top", "soil_moisture_root",
+        ]
+        monthly = monthly[cols].round(4)
 
-    full_df = pd.concat(monthly_chunks, ignore_index=True)
-    cols = [
-        "point_id", "lat", "lon", "raion", "year", "month",
-        "precip_mm", "et0_mm", "water_balance_mm", "temp_c",
-        "soil_moisture_top", "soil_moisture_root",
-    ]
-    full_df = full_df[cols].round(4)
+        write_header = not ckpt_path.exists()
+        monthly.to_csv(ckpt_path, mode="a", header=write_header, index=False)
+
+        time.sleep(1.5)
+
+    full_df = pd.read_csv(ckpt_path)
     full_df.to_csv(out_path, index=False)
-
     print(f"\nГотово! Збережено {len(full_df):,} записів у {out_path}")
-    print(f"Наземних точок: {full_df['point_id'].nunique()} (відсіяно морських: {skipped_water})")
-    print(f"Період: {full_df['year'].min()}–{full_df['year'].max()}")
+    print(f"Наземних точок: {full_df['point_id'].nunique()} | Період: {full_df['year'].min()}–{full_df['year'].max()}")
     return full_df
-
 if __name__ == "__main__":
     oblast, raions = download_boundaries()
     grid = build_grid(oblast, raions)
