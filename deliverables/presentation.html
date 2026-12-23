@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<title>Посуха в Миколаївській області 2000-2025</title>
+<style>
+  @page { size: 13.333in 7.5in; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+    color: #000;
+    background: #fff;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .slide {
+    width: 13.333in;
+    height: 7.5in;
+    padding: 0.45in 0.6in 0.4in;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    page-break-after: always;
+    overflow: hidden;
+  }
+  .slide:last-child { page-break-after: auto; }
+  h1 { font-size: 26pt; font-weight: bold; margin-bottom: 0.25in; }
+  p, li { font-size: 15pt; line-height: 1.4; }
+  p + p { margin-top: 0.15in; }
+  img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+  .src { position: absolute; left: 0.6in; bottom: 0.2in; font-size: 10pt; color: #777; }
+
+  .row { display: flex; gap: 0.4in; flex: 1; min-height: 0; }
+  .row .pic { flex: 1; min-height: 0; display: flex; align-items: flex-start; }
+  .row .text { width: 3.7in; padding-top: 0.1in; }
+
+  .full { flex: 1; min-height: 0; display: flex; justify-content: center; }
+  .under { margin-top: 0.15in; padding-bottom: 0.15in; }
+  .gif { width: 3.9in; display: flex; flex-direction: column; align-items: center; min-height: 0; }
+  .gif img { max-height: 4.1in; }
+  .gif p { font-size: 11pt; color: #555; margin-top: 0.05in; }
+
+  ul { padding-left: 0.3in; max-width: 11in; }
+  li { font-size: 17pt; margin-bottom: 0.2in; }
+</style>
+</head>
+<body>
+
+<div class="slide">
+  <h1>Посушливі роки в Миколаївській області (2000-2025)</h1>
+  <div class="row">
+    <div class="pic"><img src="../outputs/charts/drought_timeline.png" alt=""></div>
+    <div class="text">
+      <p>Найсильніша посуха була у 2007 та 2012 роках, тоді вона охопила всю область. Опадів за квітень-серпень випало 140-170 мм.</p>
+      <p>Також посушливими були 2018 (приблизно третина території) і 2025 (більше половини).</p>
+      <p style="font-size:12pt; color:#555; margin-top:0.35in;">На графіку індекс SPEI за червень-серпень. Якщо він нижче -1, це посуха.</p>
+    </div>
+  </div>
+  <div class="src">Дані: NASA POWER</div>
+</div>
+
+<div class="slide">
+  <h1>Де саме була посуха</h1>
+  <div class="row">
+    <div class="pic"><img src="../outputs/maps/top_drought_years_grid.png" alt=""></div>
+    <div class="gif">
+      <img src="../outputs/animations/mykolaiv_drought_2000_2025.gif" alt="">
+      <p>по роках, 2000-2025</p>
+    </div>
+  </div>
+  <div class="under">
+    <p>У 2007 і 2012 посуха була по всій області. У 2017, 2018 і 2025 сильніше постраждали схід і південь, на північному заході було краще.</p>
+  </div>
+</div>
+
+<div class="slide">
+  <h1>Скільки разів була посуха в кожному районі</h1>
+  <div class="full"><img src="../outputs/maps/drought_risk_raions.png" alt=""></div>
+  <div class="under">
+    <p>На сході й півдні 4 посушливі сезони за 26 років, на північному заході 2. Вологість ґрунту теж відрізняється: 40-42% на півдні проти 45-48% на північному заході.</p>
+  </div>
+</div>
+
+<div class="slide">
+  <h1>Висновки</h1>
+  <ul>
+    <li>За 26 років посуха повторювалася кожні 5-7 років (2007, 2012, 2018, 2025). Чіткого тренду на посилення немає, найсильнішими досі були 2007 і 2012 роки.</li>
+    <li>Північний захід (8 районів) потрапляв у посуху лише тоді, коли вона накривала всю область. Усі локальні посухи (2017, 2018, 2025) припадали на південь і схід, і в такі роки середній показник по області може виглядати майже нормальним, хоча на півдні вже посуха.</li>
+    <li>Звичайна багаторічна вологість ґрунту на півдні та сході (40-42%) близька до середнього рівня по області в посушливому 2012 році (40%). На північному заході вона тримається на 45-48%, тож фоновий запас вологи там помітно більший.</li>
+    <li>Індекс SPEI не завжди збігається зі станом ґрунту: у 2018 і 2025 роках SPEI був майже однаковий (близько -1), але вологість ґрунту була 43% у 2018 проти 40% у 2025. А у 2014 і 2020 за SPEI посухи не було, хоча ґрунт теж просідав до 40-41%. Тому оцінювати сезон краще за обома показниками.</li>
+  </ul>
+  <div class="src">Код і методика: github.com/tallchildvi/mykolaiv-drought-analysis</div>
+</div>
+
+</body>
+</html>
