@@ -8,8 +8,8 @@ RAW_DIR = BASE_DIR / "data" / "raw"
 PROC_DIR = BASE_DIR / "data" / "processed"
 PROC_DIR.mkdir(parents=True, exist_ok=True)
 
-# SPEI-3 за червень–серпень охоплює весь критичний період квітень–серпень
-SPEI_SEASON_MONTHS = [6, 7, 8]
+# Основний сезонний індекс: єдиний SPEI-5 за серпень (охоплює квітень–серпень без усереднення SPEI-3)
+SEASON_END_MONTH = 8
 GROW_SEASON_MONTHS = [4, 5, 6, 7, 8]
 DROUGHT_THRESHOLD = -1.0
 SEVERE_THRESHOLD = -1.5
@@ -27,8 +27,9 @@ def load_climate_data() -> pd.DataFrame:
     print(f"Завантажено {len(df):,} рядків | Точок: {df['point_id'].nunique()} | Років: {df['year'].nunique()}")
     return df
 
+
 def _spei_series(values: pd.Series) -> pd.Series:
-    """SPEI"""
+    """Непараметричний SPEI за формулою Грінгортена."""
     valid = values.dropna()
     n = len(valid)
     if n < 10:
@@ -42,17 +43,20 @@ def _spei_series(values: pd.Series) -> pd.Series:
     out.loc[valid.index] = spei_vals
     return out
 
+
 def compute_monthly_indices(df: pd.DataFrame) -> pd.DataFrame:
-    """Додає 3-місячний водний баланс, SPEI-3 та Z-score вологості ґрунту."""
+    """Додає SPEI-1, SPEI-3, SPEI-5 та Z-score кореневого насичення GWETROOT."""
     df = df.copy()
-    df["wb_3m"] = (
-        df.groupby("point_id")["water_balance_mm"]
-        .transform(lambda s: s.rolling(window=3, min_periods=3).sum())
-    )
-    df["spei_3"] = (
-        df.groupby(["point_id", "month"])["wb_3m"]
-        .transform(_spei_series)
-    )
+    g_wb = df.groupby("point_id")["water_balance_mm"]
+    df["wb_3m"] = g_wb.transform(lambda s: s.rolling(window=3, min_periods=3).sum())
+    df["wb_5m"] = g_wb.transform(lambda s: s.rolling(window=5, min_periods=5).sum())
+
+    for wb_col, spei_col in [
+        ("water_balance_mm", "spei_1"),
+        ("wb_3m", "spei_3"),
+        ("wb_5m", "spei_5"),
+    ]:
+        df[spei_col] = df.groupby(["point_id", "month"])[wb_col].transform(_spei_series)
 
     def _zscore(s: pd.Series) -> pd.Series:
         std = s.std(ddof=1)
@@ -70,7 +74,7 @@ def compute_monthly_indices(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def classify_drought(spei_val: float) -> str:
-    """Класифікація посухи за міжнародною шкалою SPEI."""
+    """Класифікація посухи за стандартною шкалою SPEI."""
     if spei_val <= -1.5:
         return "Сильна посуха"
     if spei_val <= -1.0:
@@ -82,15 +86,23 @@ def classify_drought(spei_val: float) -> str:
 
 def aggregate_drought_tables(df: pd.DataFrame):
     """Формує 3 підсумкові таблиці: (точка×рік), по роках для області, частота по точках."""
+    # Основний сезонний показник — єдиний SPEI-5 за серпень (квітень–серпень)
     spei_season = (
-        df[df["month"].isin(SPEI_SEASON_MONTHS)]
-        .groupby(["point_id", "lat", "lon", "raion", "year"], as_index=False)
-        .agg(
-            spei_season=("spei_3", "mean"),
-            spei_min_month=("spei_3", "min"),
-        )
+        df[df["month"] == SEASON_END_MONTH][
+            ["point_id", "lat", "lon", "raion", "year", "spei_5", "spei_3"]
+        ]
+        .rename(columns={"spei_5": "spei_season", "spei_3": "spei_3_aug"})
+        .copy()
     )
 
+    # Додаткове пізньолітнє вікно SPEI-3 за вересень (липень–вересень)
+    spei_sep = (
+        df[df["month"] == 9][["point_id", "year", "spei_3"]]
+        .rename(columns={"spei_3": "spei_3_sep"})
+        .copy()
+    )
+
+    # Внутрішньосезонні показники (квітень–серпень)
     grow_season = (
         df[df["month"].isin(GROW_SEASON_MONTHS)]
         .groupby(["point_id", "year"], as_index=False)
@@ -99,12 +111,21 @@ def aggregate_drought_tables(df: pd.DataFrame):
             temp_season_c=("temp_c", "mean"),
             sm_root_mean=("soil_moisture_root", "mean"),
             sm_root_z=("sm_root_z", "mean"),
+            spei_1_min=("spei_1", "min"),
+            spei_1_drought_months=("spei_1", lambda s: int((s <= DROUGHT_THRESHOLD).sum())),
         )
     )
+    grow_season["has_month_drought"] = (grow_season["spei_1_drought_months"] >= 1).astype(int)
 
-    point_year = spei_season.merge(grow_season, on=["point_id", "year"], how="inner")
+    point_year = (
+        spei_season
+        .merge(spei_sep, on=["point_id", "year"], how="left")
+        .merge(grow_season, on=["point_id", "year"], how="inner")
+    )
     point_year["is_drought"] = (point_year["spei_season"] <= DROUGHT_THRESHOLD).astype(int)
     point_year["is_severe"] = (point_year["spei_season"] <= SEVERE_THRESHOLD).astype(int)
+    point_year["is_drought_aug3"] = (point_year["spei_3_aug"] <= DROUGHT_THRESHOLD).astype(int)
+    point_year["is_drought_sep3"] = (point_year["spei_3_sep"] <= DROUGHT_THRESHOLD).astype(int)
 
     yearly = (
         point_year.groupby("year", as_index=False)
@@ -112,6 +133,12 @@ def aggregate_drought_tables(df: pd.DataFrame):
             spei_mean=("spei_season", "mean"),
             spei_min=("spei_season", "min"),
             spei_max=("spei_season", "max"),
+            spei_1_min_mean=("spei_1_min", "mean"),
+            month_drought_area_pct=("has_month_drought", lambda s: s.mean() * 100),
+            spei_3_aug_mean=("spei_3_aug", "mean"),
+            spei_3_aug_area_pct=("is_drought_aug3", lambda s: s.mean() * 100),
+            spei_3_sep_mean=("spei_3_sep", "mean"),
+            spei_3_sep_area_pct=("is_drought_sep3", lambda s: s.mean() * 100),
             sm_root_mean=("sm_root_mean", "mean"),
             sm_root_min=("sm_root_mean", "min"),
             sm_root_max=("sm_root_mean", "max"),
@@ -140,14 +167,27 @@ def aggregate_drought_tables(df: pd.DataFrame):
     yearly.round(4).to_csv(PROC_DIR / "yearly_drought_summary.csv", index=False)
     spatial_freq.round(4).to_csv(PROC_DIR / "spatial_drought_frequency.csv", index=False)
 
-    print("\n=== ТОП-8 найпосушливіших років (за середнім SPEI-3) ===")
-    top_drought = yearly.sort_values("spei_mean").head(8)[
-        ["year", "spei_mean", "spei_min", "drought_area_pct", "sm_root_z_mean", "precip_season_mm", "category"]
+    # Перевірка розподілу сезонного індексу (щоб переконатися, що пороги -1.0/-1.5 коректні)
+    s_vals = point_year["spei_season"].dropna()
+    print(
+        f"\nРозподіл SPEI-5 (квітень–серпень, n={len(s_vals)}): "
+        f"mean={s_vals.mean():+.4f}, std={s_vals.std(ddof=1):.4f}, "
+        f"<=-1.0: {(s_vals <= -1.0).mean() * 100:.1f}%, "
+        f"<=-1.5: {(s_vals <= -1.5).mean() * 100:.1f}%"
+    )
+
+    print("\n 8 найпосушливіших сезонів (SPEI-5, квітень–серпень) ")
+    cols = [
+        "year", "spei_mean", "drought_area_pct", "spei_1_min_mean",
+        "spei_3_aug_mean", "spei_3_sep_mean", "sm_root_z_mean", "category",
     ]
-    print(top_drought.to_string(index=False))
+    print(yearly.sort_values("spei_mean").head(8)[cols].to_string(index=False))
+
+    print("\n Контрольна перевірка 2024 року ")
+    print(yearly[yearly["year"] == 2024][cols].to_string(index=False))
 
 
 if __name__ == "__main__":
     climate_df = load_climate_data()
     monthly_df = compute_monthly_indices(climate_df)
-    aggregate_drought_tables(monthly_df)    
+    aggregate_drought_tables(monthly_df)
